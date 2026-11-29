@@ -53,6 +53,8 @@ credentials remain in their owning project stores; user-secrets are unencrypted 
 printed or committed.
 The generic initializer does not copy E2E credentials into arbitrary `Setup.*` projects;
 configure authentication explicitly for each setup process that needs it.
+Its Cloud path remains the confidential-client path; it does not yet orchestrate hosted
+managed-identity onboarding. Do not treat Cloud Complete as managed-identity setup.
 Cloud Prepare and `scripts/repo/New-GithubRepoBootstrap.ps1` ensure development and production
 exist. If production has no required reviewer, the authenticated GitHub user is added; existing
 reviewers and other supported protections are preserved. Private repositories require GitHub
@@ -82,6 +84,49 @@ other layouts must adapt discovery. Local database naming uses the product name.
 ### Digital-product SQL/identity contract
 
 Both workflow files use `IAC_DEPLOYMENT_NAME` (default `workload-digitalproduct`); IaC must successfully deploy that name before app CD. Set the environment variable `AZURE_RESOURCE_GROUP_NAME` to override the example RG naming slots in both workflows. For a web-only deployment, supply `BACKEND_API_BASE_URL` and the external API client ID. PR IaC checks compile offline and do not create resource groups or sign in to Azure.
+
+### Optional hosted runtime federation
+
+The existing workflow defaults to `ClientSecret`, including External ID deployments. To opt
+into workforce Entra managed identity, the consuming application must support Microsoft
+Identity Web's `SignedAssertionFromManagedIdentity` credentials and the
+`EntraExternalId:Authentication` option. Set environment variable
+`RUNTIME_AUTHENTICATION=ManagedIdentity` only after completing trust. Both hosted development
+and production use the same mechanism. Local debugging can retain its confidential secret.
+
+1. Reconcile hosted registrations in the workload workforce tenant using
+   `New-EntraDotnetSolution.ps1 -SkipProjectConfiguration -PassThru`. Reconcile hosted
+   redirect URIs after IaC using the actual `webEndpoint`. If the API calls a downstream API
+   on behalf of a user, provide `-DownstreamApiClientId` and `-DownstreamApiScopes` and
+   obtain authorized admin consent.
+2. Deploy IaC with `web.userAssignedIdentityName` and, for downstream API calls,
+   `api.userAssignedIdentityName`. Use the deployment outputs and run
+   `Set-HostedManagedIdentityFederation.ps1` as an authorized administrator:
+
+   ```powershell
+   .\.azure\scripts\entra\Set-HostedManagedIdentityFederation.ps1 `
+     -TenantId '<workload-tenant-id>' -SubscriptionId '<subscription-id>' `
+     -ResourceGroupName '<resource-group>' -WebAppName '<webAppName>' `
+     -WebApplicationClientId '<web-registration-client-id>' `
+     -WebIdentityPrincipalId '<webPrincipalId>' -WebIdentityClientId '<webManagedIdentityClientId>' `
+     -ApiAppName '<apiAppName>' -ApiApplicationClientId '<api-registration-client-id>' `
+     -ApiIdentityPrincipalId '<apiPrincipalId>' -ApiIdentityClientId '<apiManagedIdentityClientId>'
+   ```
+
+   Omit the four API arguments if the API does not acquire downstream tokens. Registration,
+   UAMIs and the selected Azure CLI tenant must match. The helper does not change GitHub
+   OIDC deployment federation or delete prior credentials.
+3. Configure the existing `EEID_INSTANCE`, `EEID_TENANT_ID`, `WEB_CLIENT_ID`, and
+   `API_CLIENT_ID` environment secrets for the workforce registrations. Set
+   `API_DELEGATED_DOWNSTREAM=true` only when the API supports delegated downstream calls;
+   supply its downstream URL, client ID and scope through the consuming product's own
+   options and configuration. Configure any independent E2E/automation credentials and
+   SQL authorization separately.
+4. Run application CD and verify sign-in, audience, delegated user and tenant context,
+   authorization and a live downstream call. The reference workflow sets MI credential
+   options but cannot implement OBO in an application that lacks it. It does not remove
+   old App Service settings or credentials; review mode transitions explicitly. Azure
+   OpenAI keys and automation or SQL credentials are independent of this runtime setting.
 
 Set the environment secret `SQL_ENTRA_ADMIN_GROUP_OBJECT_ID` to an existing workload-tenant administrator group. The secret takes precedence over the YAML `env` fallback. Non-secret RG overrides and web-only backend URLs are YAML settings; no GitHub Variables are required. `AZURE_TENANT_ID` comes from the existing OIDC login configuration. Example parameter GUID placeholders are accepted only for compilation; deployment validates non-placeholder administrator IDs before creating resources.
 

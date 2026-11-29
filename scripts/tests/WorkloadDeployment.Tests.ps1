@@ -39,6 +39,14 @@ Describe 'Workload deployment targets' {
         { & $reader -ResourceGroupName rg -DeploymentName deployment } | Should -Throw '*sqlServerHost*'
     }
 
+    It 'requires web identity outputs only when managed identity is selected' {
+        { & $reader -ResourceGroupName rg -DeploymentName deployment -RequireWebManagedIdentity } | Should -Throw '*webPrincipalId*'
+        $script:outputs.webPrincipalId = @{ type = 'String'; value = '33333333-3333-3333-3333-333333333333' }
+        $script:outputs.webManagedIdentityClientId = @{ type = 'String'; value = '44444444-4444-4444-4444-444444444444' }
+        (& $reader -ResourceGroupName rg -DeploymentName deployment -RequireWebManagedIdentity).webManagedIdentityClientId |
+            Should -Be '44444444-4444-4444-4444-444444444444'
+    }
+
     It 'rejects non-HTTPS API endpoints instead of reconstructing them' {
         $script:outputs.apiEndpoint.value = 'http://invalid.example'
         { & $reader -ResourceGroupName rg -DeploymentName deployment } | Should -Throw '*absolute HTTPS*'
@@ -70,13 +78,13 @@ Describe 'Workload deployment targets' {
 }
 
 Describe 'Deployment scripts' {
-    It 'uses YAML or secret SQL inputs without GitHub Variables dependencies' {
+    It 'uses YAML or secret SQL inputs without required GitHub Variables dependencies' {
         $iac = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-iac.yml" -Raw
         $app = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-app.yml" -Raw
         $selection = '${{ secrets.SQL_ENTRA_ADMIN_GROUP_OBJECT_ID || env.SQL_ENTRA_ADMIN_GROUP_OBJECT_ID }}'
         ([regex]::Matches($iac, [regex]::Escape($selection))).Count | Should -Be 4
         $iac | Should -Not -Match '\$\{\{\s*vars\.'
-        $app | Should -Not -Match '\$\{\{\s*vars\.'
+        $app | Should -Not -Match '\$\{\{\s*vars\.SQL_'
     }
 
     It 'rejects missing migrations before acquiring a token' {
