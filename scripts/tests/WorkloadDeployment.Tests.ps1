@@ -399,6 +399,50 @@ Describe 'Root setup orchestration' {
         Should -Invoke Read-Host -Times 1 -Exactly
     }
 
+    It 'preserves registration failures when a later project has no client ID' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($initializer, [ref]$null, [ref]$null)
+        $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SetupRegistrations' }, $true)
+        Invoke-Expression $definition.Extent.Text
+        $RepositoryRoot = $setupRoot
+        $apiProject = 'api'
+        $webProject = 'web'
+        $e2eProject = 'e2e'
+        $registrationArguments = @{}
+        $global:SetupTestStores = @{
+            api = @{ 'EntraExternalId:ClientId' = 'old-api' }
+            web = @{ 'EntraExternalId:ClientId' = 'web-id'; 'EntraExternalId:ClientSecret' = 'synthetic' }
+            e2e = @{}
+        }
+        $global:SetupTestFailRegistration = $true
+        $global:SetupTestFailRecovery = $false
+        $script:setupState = @{}
+        Set-Content (Join-Path $setupRoot '.azure/scripts/New-EntraDotnetSolution.ps1') @'
+$global:SetupTestStores.api['EntraExternalId:ClientId'] = 'new-api'
+if ($global:SetupTestFailRegistration) { throw 'Synthetic Graph failure' }
+'@
+        function Get-DotnetUserSecrets { param($ProjectPath) return $global:SetupTestStores[$ProjectPath].Clone() }
+        function Save-SetupValue {
+            param($Name, $Value)
+            if ($global:SetupTestFailRecovery) { throw 'Synthetic recovery failure' }
+            $script:setupState[$Name] = $Value
+        }
+        try {
+            { Invoke-SetupRegistrations } | Should -Throw '*Synthetic Graph failure*'
+            $script:setupState['ApiRegistrationChanged'] | Should -Be 'true'
+
+            $global:SetupTestStores.api['EntraExternalId:ClientId'] = 'old-api'
+            $global:SetupTestFailRecovery = $true
+            { Invoke-SetupRegistrations } | Should -Throw '*Synthetic Graph failure*Synthetic recovery failure*'
+
+            $global:SetupTestFailRecovery = $false
+            $global:SetupTestFailRegistration = $false
+            { Invoke-SetupRegistrations } | Should -Throw '*Registration did not persist its client ID*'
+        }
+        finally {
+            Remove-Variable -Name SetupTestStores, SetupTestFailRegistration, SetupTestFailRecovery -Scope Global
+        }
+    }
+
     It 'repairs a changed registration and reuses a generated credential after a failed write' {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($initializer, [ref]$null, [ref]$null)
         $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SetupRegistrations' }, $true)
