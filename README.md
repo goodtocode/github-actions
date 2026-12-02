@@ -39,6 +39,9 @@ From `azure-arm`, copy `bicep/modules`, `bicep/types`, `bicep/templates`, and th
 Keep the transitive modules/types/scripts together; copying only the top-level templates is insufficient.
 
 The root launcher delegates to [scripts/setup/Initialize-Product.ps1](scripts/setup/Initialize-Product.ps1).
+`SignInInstanceUrl` defaults to `https://login.microsoftonline.com/`. For External ID
+or another custom authority, pass `-SignInInstanceUrl` explicitly on every Local,
+Cloud Prepare and Cloud Complete run; the default takes precedence over saved values.
 Local mode reconciles sign-in registrations,
 user-secrets and existing local migrations. Cloud Prepare ensures federation/environment/secrets,
 then exits so the operator can review/publish and run product IaC. Cloud Complete verifies the named

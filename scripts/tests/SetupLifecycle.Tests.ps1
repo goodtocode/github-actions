@@ -1,3 +1,22 @@
+Describe 'Installation authority defaults' {
+    BeforeEach {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $folder = Join-Path $root '.github\scripts\setup'
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        Set-Content (Join-Path $folder 'Initialize-Product.ps1') 'param($RepositoryRoot, $CompanyName, $ProductName, $SignInInstanceUrl) $SignInInstanceUrl'
+        $script:launcher = Join-Path $root 'Initialize-Installation.ps1'
+        Copy-Item (Join-Path $PSScriptRoot '..\..\Initialize-Installation.ps1') $launcher
+    }
+
+    It 'forwards the public-cloud authority when omitted' {
+        & $launcher -CompanyName Contoso -ProductName Product | Should -Be 'https://login.microsoftonline.com/'
+    }
+
+    It 'forwards an explicitly supplied authority' {
+        & $launcher -CompanyName Contoso -ProductName Product -SignInInstanceUrl 'https://signin.example.test/' | Should -Be 'https://signin.example.test/'
+    }
+}
+
 Describe 'Cloud setup session lifecycle' {
     It 'resumes Prepare through Complete without prompting or touching older application entries' {
         $initializer = Join-Path $PSScriptRoot '..\setup\Initialize-Product.ps1'
