@@ -21,10 +21,10 @@ Describe 'Cloud setup session lifecycle' {
     It 'resumes Prepare through Complete without prompting or touching older application entries' {
         $initializer = Join-Path $PSScriptRoot '..\setup\Initialize-Product.ps1'
         $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        foreach ($directory in @('src/Presentation.Api/Properties', 'src/Presentation.Web/Properties', '.azure/scripts/lib', '.github/scripts/cd', '.github/scripts/repo')) {
+        foreach ($directory in @('src/Presentation.Api/Properties', 'src/Presentation.Web/Properties', 'src/Tests.Endtoend.Api', '.azure/scripts/lib', '.github/scripts/cd', '.github/scripts/repo')) {
             New-Item -ItemType Directory -Force (Join-Path $root $directory) | Out-Null
         }
-        foreach ($file in @('Contoso.Product.slnx', 'src/Presentation.Api/Presentation.Api.csproj', 'src/Presentation.Web/Presentation.Web.csproj')) {
+        foreach ($file in @('Contoso.Product.slnx', 'src/Presentation.Api/Presentation.Api.csproj', 'src/Presentation.Web/Presentation.Web.csproj', 'src/Tests.Endtoend.Api/Tests.Endtoend.Api.csproj')) {
             Set-Content (Join-Path $root $file) 'synthetic fixture'
         }
         $launch = '{"profiles":{"SelfHost":{"applicationUrl":"https://localhost:7443"}}}'
@@ -35,7 +35,10 @@ function Get-DotnetUserSecrets { param($ProjectPath) return $global:SetupLifecyc
 function Set-DotnetUserSecrets { param($ProjectPath, $Secrets) foreach ($key in $Secrets.Keys) { $global:SetupLifecycleStores[$ProjectPath][$key] = $Secrets[$key] }; return $true }
 function Get-DotnetProjectName { param($ProjectPath) return 'synthetic' }
 '@
-        Set-Content (Join-Path $root '.azure/scripts/New-EntraDotnetSolution.ps1') ''
+        Set-Content (Join-Path $root '.azure/scripts/New-EntraDotnetSolution.ps1') @'
+param($EntraInstanceUrl, $TenantId, $ApiAppRegistrationName, $WebAppRegistrationName, $ApiProjectPath, $WebProjectPath, $WebRedirectUri, $WebLogoutUri, $GenerateSecrets, $AutoConsent, $RotateSecrets, $IncludeE2E, $E2EAppRegistrationName, $E2EProjectPath)
+$global:SetupRegistrationNames = @($ApiAppRegistrationName, $WebAppRegistrationName, $E2EAppRegistrationName)
+'@
         Set-Content (Join-Path $root '.github/scripts/repo/Set-GithubDeploymentEnvironments.ps1') ''
         Set-Content (Join-Path $root '.github/scripts/repo/New-GithubSecret.ps1') 'throw "No existing secret should be uploaded."'
         Set-Content (Join-Path $root '.github/scripts/cd/New-Github-Azure-Federation.ps1') '[pscustomobject]@{ ClientId = "synthetic-federation" }'
@@ -44,16 +47,18 @@ function Get-DotnetProjectName { param($ProjectPath) return 'synthetic' }
 '@
         $api = "$root/src/Presentation.Api/Presentation.Api.csproj"
         $web = "$root/src/Presentation.Web/Presentation.Web.csproj"
+        $e2e = "$root/src/Tests.Endtoend.Api/Tests.Endtoend.Api.csproj"
         $global:SetupLifecycleStores = @{
             $api = @{ 'EntraExternalId:ClientId' = 'synthetic-api'; 'EntraExternalId:TenantId' = '11111111-1111-1111-1111-111111111111'; 'EntraExternalId:Instance' = 'https://signin.example.test'; 'AzureOpenAI:Endpoint' = 'https://ai.example.test'; 'AzureOpenAI:ApiKey' = 'synthetic-ai'; 'Setup:development:101:WorkloadTenantId' = 'legacy-value' }
             $web = @{ 'EntraExternalId:ClientId' = 'synthetic-web'; 'EntraExternalId:ClientSecret' = 'synthetic-web-secret' }
+            $e2e = @{ 'EntraExternalId:ClientId' = 'synthetic-e2e'; 'EntraExternalId:ClientSecret' = 'synthetic-e2e-secret' }
         }
         function gh { }
         function az { }
         Mock gh {
             $global:LASTEXITCODE = 0
             if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
-                return @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'EEID_INSTANCE', 'EEID_TENANT_ID', 'API_CLIENT_ID', 'WEB_CLIENT_ID', 'WEB_CLIENT_SECRET', 'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_APIKEY', 'SQL_SERVER_AUTHENTICATION', 'SQL_ENTRA_ADMIN_GROUP_OBJECT_ID')
+                return @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'EEID_INSTANCE', 'EEID_TENANT_ID', 'API_CLIENT_ID', 'WEB_CLIENT_ID', 'WEB_CLIENT_SECRET', 'E2E_CLIENT_ID', 'E2E_CLIENT_SECRET', 'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_APIKEY', 'SQL_SERVER_AUTHENTICATION', 'SQL_ENTRA_ADMIN_GROUP_OBJECT_ID')
             }
         }
         Mock az { $global:LASTEXITCODE = 0 }
@@ -66,7 +71,10 @@ function Get-DotnetProjectName { param($ProjectPath) return 'synthetic' }
         $folder = Join-Path $base "product-setup-$hash"
         $file = Join-Path $folder 'secrets.json'
         try {
+            & $initializer -RepositoryRoot $root -CompanyName Contoso -ProductName Product -Mode Local -Stage Prepare -Environment development -Instance 101 -SkipDatabase -SignInTenantId '11111111-1111-1111-1111-111111111111' -SignInInstanceUrl 'https://signin.example.test' -AzureOpenAIEndpoint 'https://ai.example.test'
+            $global:SetupRegistrationNames | Should -Be @('product-api-local-101', 'product-web-local-101', 'product-e2e-local-101')
             & $initializer -RepositoryRoot $root -CompanyName Contoso -ProductName Product -Mode Cloud -Stage Prepare -Environment development -Instance 101 -SignInTenantId '11111111-1111-1111-1111-111111111111' -SignInInstanceUrl 'https://signin.example.test' -WorkloadTenantId 'synthetic-workload' -SubscriptionId 'synthetic-subscription' -GitHubOwner 'synthetic-owner' -GitHubRepository 'synthetic-repo' -ResourceGroupName 'synthetic-group' -AzureOpenAIEndpoint 'https://ai.example.test'
+            $global:SetupRegistrationNames | Should -Be @('product-api-dev-101', 'product-web-dev-101', 'product-e2e-dev-101')
             $saved = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
             $saved.ContainsKey('ActiveSession') | Should -BeTrue
             & $initializer -RepositoryRoot $root -CompanyName Contoso -ProductName Product -Mode Cloud -Stage Complete -Environment development -Instance 101
@@ -78,7 +86,7 @@ function Get-DotnetProjectName { param($ProjectPath) return 'synthetic' }
         finally {
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
             if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder }
-            Remove-Variable -Name SetupLifecycleStores -Scope Global
+            Remove-Variable -Name SetupLifecycleStores, SetupRegistrationNames -Scope Global
         }
     }
 }

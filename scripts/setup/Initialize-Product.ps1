@@ -53,6 +53,7 @@ if ($Mode -ne 'Local' -and -not (Test-Path -LiteralPath "$RepositoryRoot/.github
     throw 'Required GitHub deployment environment helper is missing.'
 }
 $short = if ($Environment -eq 'production') { 'prod' } else { 'dev' }
+$registrationShort = if ($Mode -eq 'Local') { 'local' } else { $short }
 $tools = @{ dotnet = 'Microsoft.DotNet.SDK.10'; git = 'Git.Git' }
 if ($Mode -ne 'Local') { $tools.az = 'Microsoft.AzureCLI'; $tools.gh = 'GitHub.cli' }
 foreach ($tool in $tools.Keys) {
@@ -215,8 +216,8 @@ $apiUrl = Get-LocalUrl $apiProject
 $registrationArguments = @{
     EntraInstanceUrl = $SignInInstanceUrl
     TenantId = $SignInTenantId
-    ApiAppRegistrationName = "$product-api-$short-$Instance"
-    WebAppRegistrationName = "$product-web-$short-$Instance"
+    ApiAppRegistrationName = "$product-api-$registrationShort-$Instance"
+    WebAppRegistrationName = "$product-web-$registrationShort-$Instance"
     ApiProjectPath = $apiProject
     WebProjectPath = $webProject
     WebRedirectUri = "$webUrl/signin-oidc"
@@ -227,7 +228,7 @@ $registrationArguments = @{
 }
 if ($e2eProject) {
     $registrationArguments.IncludeE2E = $true
-    $registrationArguments.E2EAppRegistrationName = "$product-e2e-$short-$Instance"
+    $registrationArguments.E2EAppRegistrationName = "$product-e2e-$registrationShort-$Instance"
     $registrationArguments.E2EProjectPath = $e2eProject
 }
 
