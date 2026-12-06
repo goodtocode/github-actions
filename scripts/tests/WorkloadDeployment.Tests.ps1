@@ -39,6 +39,14 @@ Describe 'Workload deployment targets' {
         { & $reader -ResourceGroupName rg -DeploymentName deployment } | Should -Throw '*sqlServerHost*'
     }
 
+    It 'requires web identity outputs only when managed identity is selected' {
+        { & $reader -ResourceGroupName rg -DeploymentName deployment -RequireWebManagedIdentity } | Should -Throw '*webPrincipalId*'
+        $script:outputs.webPrincipalId = @{ type = 'String'; value = '33333333-3333-3333-3333-333333333333' }
+        $script:outputs.webManagedIdentityClientId = @{ type = 'String'; value = '44444444-4444-4444-4444-444444444444' }
+        (& $reader -ResourceGroupName rg -DeploymentName deployment -RequireWebManagedIdentity).webManagedIdentityClientId |
+            Should -Be '44444444-4444-4444-4444-444444444444'
+    }
+
     It 'rejects non-HTTPS API endpoints instead of reconstructing them' {
         $script:outputs.apiEndpoint.value = 'http://invalid.example'
         { & $reader -ResourceGroupName rg -DeploymentName deployment } | Should -Throw '*absolute HTTPS*'
@@ -70,13 +78,13 @@ Describe 'Workload deployment targets' {
 }
 
 Describe 'Deployment scripts' {
-    It 'uses YAML or secret SQL inputs without GitHub Variables dependencies' {
+    It 'uses YAML or secret SQL inputs without required GitHub Variables dependencies' {
         $iac = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-iac.yml" -Raw
         $app = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-app.yml" -Raw
         $selection = '${{ secrets.SQL_ENTRA_ADMIN_GROUP_OBJECT_ID || env.SQL_ENTRA_ADMIN_GROUP_OBJECT_ID }}'
         ([regex]::Matches($iac, [regex]::Escape($selection))).Count | Should -Be 4
         $iac | Should -Not -Match '\$\{\{\s*vars\.'
-        $app | Should -Not -Match '\$\{\{\s*vars\.'
+        $app | Should -Not -Match '\$\{\{\s*vars\.SQL_'
     }
 
     It 'rejects missing migrations before acquiring a token' {
@@ -389,6 +397,50 @@ Describe 'Root setup orchestration' {
         $setupState.Clear()
         Read-Setting 'WorkloadTenantId' '' | Should -Be 'new-tenant'
         Should -Invoke Read-Host -Times 1 -Exactly
+    }
+
+    It 'preserves registration failures when a later project has no client ID' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($initializer, [ref]$null, [ref]$null)
+        $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SetupRegistrations' }, $true)
+        Invoke-Expression $definition.Extent.Text
+        $RepositoryRoot = $setupRoot
+        $apiProject = 'api'
+        $webProject = 'web'
+        $e2eProject = 'e2e'
+        $registrationArguments = @{}
+        $global:SetupTestStores = @{
+            api = @{ 'EntraExternalId:ClientId' = 'old-api' }
+            web = @{ 'EntraExternalId:ClientId' = 'web-id'; 'EntraExternalId:ClientSecret' = 'synthetic' }
+            e2e = @{}
+        }
+        $global:SetupTestFailRegistration = $true
+        $global:SetupTestFailRecovery = $false
+        $script:setupState = @{}
+        Set-Content (Join-Path $setupRoot '.azure/scripts/New-EntraDotnetSolution.ps1') @'
+$global:SetupTestStores.api['EntraExternalId:ClientId'] = 'new-api'
+if ($global:SetupTestFailRegistration) { throw 'Synthetic Graph failure' }
+'@
+        function Get-DotnetUserSecrets { param($ProjectPath) return $global:SetupTestStores[$ProjectPath].Clone() }
+        function Save-SetupValue {
+            param($Name, $Value)
+            if ($global:SetupTestFailRecovery) { throw 'Synthetic recovery failure' }
+            $script:setupState[$Name] = $Value
+        }
+        try {
+            { Invoke-SetupRegistrations } | Should -Throw '*Synthetic Graph failure*'
+            $script:setupState['ApiRegistrationChanged'] | Should -Be 'true'
+
+            $global:SetupTestStores.api['EntraExternalId:ClientId'] = 'old-api'
+            $global:SetupTestFailRecovery = $true
+            { Invoke-SetupRegistrations } | Should -Throw '*Synthetic Graph failure*Synthetic recovery failure*'
+
+            $global:SetupTestFailRecovery = $false
+            $global:SetupTestFailRegistration = $false
+            { Invoke-SetupRegistrations } | Should -Throw '*Registration did not persist its client ID*'
+        }
+        finally {
+            Remove-Variable -Name SetupTestStores, SetupTestFailRegistration, SetupTestFailRecovery -Scope Global
+        }
     }
 
     It 'repairs a changed registration and reuses a generated credential after a failed write' {

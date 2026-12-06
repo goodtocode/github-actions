@@ -340,8 +340,11 @@ jobs:
 
       - name: Read exact infrastructure deployment targets
         shell: pwsh
+        env:
+          RUNTIME_AUTHENTICATION: ${{ vars.RUNTIME_AUTHENTICATION || 'ClientSecret' }}
         run: |
-          $targets = & ./.github/scripts/cd/Get-WorkloadDeployment.ps1 -ResourceGroupName $env:AZURE_RG_NAME -DeploymentName $env:IAC_DEPLOYMENT_NAME
+          if ($env:RUNTIME_AUTHENTICATION -notin @('ClientSecret', 'ManagedIdentity')) { throw 'Unsupported runtime authentication mode.' }
+          $targets = & ./.github/scripts/cd/Get-WorkloadDeployment.ps1 -ResourceGroupName $env:AZURE_RG_NAME -DeploymentName $env:IAC_DEPLOYMENT_NAME -RequireWebManagedIdentity:($env:RUNTIME_AUTHENTICATION -eq 'ManagedIdentity' -and $env:HAS_WEB -eq 'true')
           if ($env:HAS_API -eq 'true' -and (-not $targets.apiAppName -or -not $targets.apiEndpoint)) { throw "API component is not deployed." }
           if ($env:HAS_WEB -eq 'true' -and -not $targets.webAppName) { throw "Web component is not deployed." }
           if ($env:HAS_SQL -eq 'true') {
@@ -357,6 +360,9 @@ jobs:
           "SQLDB_NAME=$($targets.sqlDatabaseName)" >> $env:GITHUB_ENV
           "SQL_AUTHENTICATION=$($targets.sqlServerKind)" >> $env:GITHUB_ENV
           "API_MANAGED_IDENTITY_CLIENT_ID=$($targets.apiManagedIdentityClientId)" >> $env:GITHUB_ENV
+          if ($env:RUNTIME_AUTHENTICATION -eq 'ManagedIdentity' -and $env:HAS_WEB -eq 'true') {
+            "WEB_MANAGED_IDENTITY_CLIENT_ID=$($targets.webManagedIdentityClientId)" >> $env:GITHUB_ENV
+          }
 
       - name: Provision SQL-auth database access
         if: env.HAS_SQL == 'true' && env.SQL_AUTHENTICATION == 'SqlAuth'
@@ -404,6 +410,9 @@ jobs:
           API_CLIENT_ID: ${{ secrets.API_CLIENT_ID }}
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
           AZURE_OPENAI_APIKEY: ${{ secrets.AZURE_OPENAI_APIKEY }}
+          RUNTIME_AUTHENTICATION: ${{ vars.RUNTIME_AUTHENTICATION || 'ClientSecret' }}
+          API_DELEGATED_DOWNSTREAM: ${{ vars.API_DELEGATED_DOWNSTREAM || 'false' }}
+          API_CLIENT_SECRET: ${{ vars.RUNTIME_AUTHENTICATION != 'ManagedIdentity' && secrets.API_CLIENT_SECRET || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -423,6 +432,22 @@ jobs:
             "AzureOpenAI:Endpoint=$env:AZURE_OPENAI_ENDPOINT",
             "AzureOpenAI:ApiKey=$env:AZURE_OPENAI_APIKEY"
           )
+          if ($env:API_DELEGATED_DOWNSTREAM -notin @('true', 'false')) { throw 'API_DELEGATED_DOWNSTREAM must be true or false.' }
+          if ($env:API_DELEGATED_DOWNSTREAM -eq 'true') {
+            if ($env:RUNTIME_AUTHENTICATION -eq 'ManagedIdentity') {
+              $identity = [guid]::Empty
+              if (-not [guid]::TryParse($env:API_MANAGED_IDENTITY_CLIENT_ID, [ref]$identity) -or $identity -eq [guid]::Empty) { throw 'The API user-assigned managed identity is required.' }
+              $settings += @(
+                'EntraExternalId:Authentication=ManagedIdentity',
+                'EntraExternalId:ClientCredentials:0:SourceType=SignedAssertionFromManagedIdentity',
+                "EntraExternalId:ClientCredentials:0:ManagedIdentityClientId=$identity"
+              )
+            }
+            else {
+              if ([string]::IsNullOrWhiteSpace($env:API_CLIENT_SECRET)) { throw 'API_CLIENT_SECRET is required for downstream client-secret authentication.' }
+              $settings += @('EntraExternalId:Authentication=ClientSecret', "EntraExternalId:ClientSecret=$env:API_CLIENT_SECRET")
+            }
+          }
           az webapp config appsettings set -g $env:AZURE_RG_NAME -n $env:AZURE_APIAPP_NAME --settings @settings --output none
         shell: pwsh
 
@@ -453,9 +478,10 @@ jobs:
           EEID_TENANT_ID: ${{ secrets.EEID_TENANT_ID }}
           EEID_INSTANCE: ${{ secrets.EEID_INSTANCE }}
           WEB_CLIENT_ID: ${{ secrets.WEB_CLIENT_ID }}
-          WEB_CLIENT_SECRET: ${{ secrets.WEB_CLIENT_SECRET }}
+          WEB_CLIENT_SECRET: ${{ vars.RUNTIME_AUTHENTICATION != 'ManagedIdentity' && secrets.WEB_CLIENT_SECRET || '' }}
           API_CLIENT_ID: ${{ secrets.API_CLIENT_ID }}
           BACKEND_API_BASE_URL: ${{ env.BACKEND_API_BASE_URL }}
+          RUNTIME_AUTHENTICATION: ${{ vars.RUNTIME_AUTHENTICATION || 'ClientSecret' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -476,11 +502,23 @@ jobs:
             "EntraExternalId:Instance=$env:EEID_INSTANCE",
             "EntraExternalId:TenantId=$env:EEID_TENANT_ID",
             "EntraExternalId:ClientId=$env:WEB_CLIENT_ID",
-            "EntraExternalId:ClientSecret=$env:WEB_CLIENT_SECRET",
             "EntraExternalId:ValidateAuthority=$env:EEID_VALIDATE_AUTHORITY",
             "BackendApi:BaseUrl=$backendUrl",
             "BackendApi:ClientId=$env:API_CLIENT_ID"
           )
+          if ($env:RUNTIME_AUTHENTICATION -eq 'ManagedIdentity') {
+            $identity = [guid]::Empty
+            if (-not [guid]::TryParse($env:WEB_MANAGED_IDENTITY_CLIENT_ID, [ref]$identity) -or $identity -eq [guid]::Empty) { throw 'The Web user-assigned managed identity is required.' }
+            $settings += @(
+              'EntraExternalId:Authentication=ManagedIdentity',
+              'EntraExternalId:ClientCredentials:0:SourceType=SignedAssertionFromManagedIdentity',
+              "EntraExternalId:ClientCredentials:0:ManagedIdentityClientId=$identity"
+            )
+          }
+          else {
+            if ([string]::IsNullOrWhiteSpace($env:WEB_CLIENT_SECRET)) { throw 'WEB_CLIENT_SECRET is required for client-secret authentication.' }
+            $settings += @('EntraExternalId:Authentication=ClientSecret', "EntraExternalId:ClientSecret=$env:WEB_CLIENT_SECRET")
+          }
           az webapp config appsettings set -g $env:AZURE_RG_NAME -n $env:AZURE_WEBAPP_NAME --settings @settings --output none
         shell: pwsh
 

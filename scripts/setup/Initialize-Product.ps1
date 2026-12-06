@@ -53,6 +53,7 @@ if ($Mode -ne 'Local' -and -not (Test-Path -LiteralPath "$RepositoryRoot/.github
     throw 'Required GitHub deployment environment helper is missing.'
 }
 $short = if ($Environment -eq 'production') { 'prod' } else { 'dev' }
+$registrationShort = if ($Mode -eq 'Local') { 'local' } else { $short }
 $tools = @{ dotnet = 'Microsoft.DotNet.SDK.10'; git = 'Git.Git' }
 if ($Mode -ne 'Local') { $tools.az = 'Microsoft.AzureCLI'; $tools.gh = 'GitHub.cli' }
 foreach ($tool in $tools.Keys) {
@@ -112,10 +113,14 @@ function Invoke-SetupRegistrations {
     foreach ($project in @($webProject, $e2eProject) | Where-Object { $_ }) {
         $previous[$project] = Get-DotnetUserSecrets $project
     }
+    $registrationError = $null
     try {
         & "$RepositoryRoot/.azure/scripts/New-EntraDotnetSolution.ps1" @registrationArguments | Out-Null
     }
-    finally {
+    catch {
+        $registrationError = $_
+    }
+    try {
       $currentApi = Get-DotnetUserSecrets $apiProject
       if ($currentApi['EntraExternalId:ClientId'] -and $currentApi['EntraExternalId:ClientId'] -ne $previousApi['EntraExternalId:ClientId']) {
           Save-SetupValue 'ApiRegistrationChanged' 'true'
@@ -128,7 +133,10 @@ function Invoke-SetupRegistrations {
         $current = Get-DotnetUserSecrets $project
         $old = $previous[$project]
         $clientId = [string]$current['EntraExternalId:ClientId']
-        if (-not $clientId) { throw 'Registration did not persist its client ID.' }
+        if (-not $clientId) {
+            if ($registrationError) { continue }
+            throw 'Registration did not persist its client ID.'
+        }
         $kind = if ($project -eq $webProject) { 'Web' } else { 'E2E' }
         $changed = $clientId -ne $old['EntraExternalId:ClientId'] -or
             ($old['EntraExternalId:TenantId'] -and $current['EntraExternalId:TenantId'] -ne $old['EntraExternalId:TenantId'])
@@ -167,6 +175,13 @@ function Invoke-SetupRegistrations {
         }
       }
     }
+    catch {
+        if ($registrationError) {
+            throw [AggregateException]::new('Registration and credential recovery both failed.', [Exception[]]@($registrationError.Exception, $_.Exception))
+        }
+        throw
+    }
+    if ($registrationError) { throw $registrationError }
 }
 function Get-GitHubSecretNames([string]$Repository, [string]$TargetEnvironment) {
     $names = @(gh secret list --repo $Repository --env $TargetEnvironment --json name --jq '.[].name')
@@ -201,8 +216,8 @@ $apiUrl = Get-LocalUrl $apiProject
 $registrationArguments = @{
     EntraInstanceUrl = $SignInInstanceUrl
     TenantId = $SignInTenantId
-    ApiAppRegistrationName = "$product-api-$short-$Instance"
-    WebAppRegistrationName = "$product-web-$short-$Instance"
+    ApiAppRegistrationName = "$product-api-$registrationShort-$Instance"
+    WebAppRegistrationName = "$product-web-$registrationShort-$Instance"
     ApiProjectPath = $apiProject
     WebProjectPath = $webProject
     WebRedirectUri = "$webUrl/signin-oidc"
@@ -213,7 +228,7 @@ $registrationArguments = @{
 }
 if ($e2eProject) {
     $registrationArguments.IncludeE2E = $true
-    $registrationArguments.E2EAppRegistrationName = "$product-e2e-$short-$Instance"
+    $registrationArguments.E2EAppRegistrationName = "$product-e2e-$registrationShort-$Instance"
     $registrationArguments.E2EProjectPath = $e2eProject
 }
 
