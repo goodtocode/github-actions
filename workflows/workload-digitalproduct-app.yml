@@ -1,4 +1,4 @@
-name: 'Workload Digital Product App CI/CD'
+name: 'Digital Product App'
 
 # One pipeline for web, API and SQL migrations. Turn components on or off with HAS_WEB, HAS_API and HAS_SQL.
 # CI builds and tests once; CD deploys development first, then production behind the

@@ -1,4 +1,4 @@
-name: 'Workload Digital Product IaC'
+name: 'Digital Product IaC'
 
 # One pipeline for every mode and phase. The mode picks the parameter file; the environment matrix
 # runs development first, then production behind the 'production' environment's required reviewers.
