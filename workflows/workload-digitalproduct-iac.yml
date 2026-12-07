@@ -37,6 +37,7 @@ on:
         default: "development"
       runcd:
         description: "Run CD pipeline"
+        type: boolean
         required: true
         default: "false"
 

@@ -2,6 +2,8 @@
 
 This repository provides ready-to-use GitHub Actions YAML templates and PowerShell scripts for automating CI/CD pipelines for .NET web APIs, Blazor apps, Bicep-based infrastructure-as-code (IaC), Azure Static Web Apps, and NuGet package publishing.
 
+The workflows and generated bootstrap workflows use Node.js 24-compatible actions: checkout v7, Azure login/CLI v3, and CodeQL v4. Self-hosted runners must support Node.js 24 (runner v2.327.1 or later); authenticated Git commands inside Docker container actions require v2.329.0 or later. GitHub-hosted runners are managed by GitHub.
+
 ## Overview
 
 These templates help you:
@@ -173,6 +175,8 @@ Each phase adds to the previous one. Pick the phase that fits and copy only its 
 Environment pipelines run development first, then production behind the required reviewers of the `production` environment. Reuse one Azure identity per repository with `scripts/cd/New-Github-Azure-Federation.ps1`, adding an environment credential and subscription permissions for each environment.
 
 ### Triggers
+Manual dispatch uses an **Environment to run** dropdown and a **Run CD pipeline** checkbox (unchecked by default). Choose one supported environment or `all`; single-environment platform and NuGet pipelines interpret `all` as their only deployment target. Package selection and clean-install controls remain separate. Production deployments and package publication retain their environment approval gates.
+
 All workflow YAML files in this repo are designed to:
 - **Trigger CI**: On any Pull Request (PR) to any branch (runs build/test/validate only)
 - **Trigger CD**: On push to the `main` branch (runs full deployment)

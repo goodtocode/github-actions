@@ -7,6 +7,32 @@ BeforeAll {
     $script:testPassword = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 }
 
+Describe 'Single-environment manual deployment selection' {
+    It 'deploys the supported environment or all only when CD is enabled' {
+        foreach ($case in @(
+            @{ File = 'package-nuget.yml'; Environment = 'production' }
+            @{ File = 'platform-hub-iac.yml'; Environment = 'platform' }
+            @{ File = 'platform-shared-edge-iac.yml'; Environment = 'platform' }
+        )) {
+            $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\$($case.File)" -Raw
+            $match = [regex]::Match($workflow, '(?m)^\s*\(github.event_name == ''workflow_dispatch'' && inputs.runcd.*$')
+            if (-not $match.Success) { throw "Missing dispatch condition for $($case.File)." }
+            foreach ($environment in @($case.Environment, 'all', 'unrelated')) {
+                foreach ($runCd in @($true, $false)) {
+                    $expression = $match.Value.Trim().
+                        Replace('github.event_name', "'workflow_dispatch'").
+                        Replace('inputs.environment', "'$environment'").
+                        Replace('inputs.runcd', $(if ($runCd) { '$true' } else { '$false' })).
+                        Replace('==', '-eq').Replace('&&', '-and').Replace('||', '-or')
+                    if ($expression -notmatch "^(?:\s|[()]|-eq|-and|-or|'[a-zA-Z0-9/_.-]*'|\`$true|\`$false)+$") { throw "Unsupported condition: $expression" }
+                    $actual = [bool](& ([scriptblock]::Create("return ($expression)")))
+                    $actual | Should -Be ($runCd -and $environment -ne 'unrelated') -Because "$($case.File) $environment CD=$runCd"
+                }
+            }
+        }
+    }
+}
+
 Describe 'Workload deployment targets' {
     BeforeEach {
         $script:outputs = @{

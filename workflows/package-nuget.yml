@@ -21,10 +21,15 @@ on:
     inputs:
       environment:
         description: "Environment to run"
+        type: choice
+        options:
+          - production
+          - all
         required: true
-        default: "development"
+        default: "production"
       runcd:
         description: "Run CD pipeline"
+        type: boolean
         required: true
         default: "false"
 
@@ -124,7 +129,7 @@ jobs:
     needs: ci
     if: |
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        (github.event_name == 'workflow_dispatch' && (github.event.inputs.runcd == 'true' || github.event.inputs.runcd == true) && github.event.inputs.environment == 'production')
+        (github.event_name == 'workflow_dispatch' && inputs.runcd && (inputs.environment == 'production' || inputs.environment == 'all'))
     environment: production
     strategy:
       matrix:
