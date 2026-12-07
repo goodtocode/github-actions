@@ -5,7 +5,7 @@ name: 'Workload Digital Product IaC'
 # Private-endpoint mode requires runner connectivity to its private services; shared/standalone do not require a VNet.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 on:
   pull_request:
@@ -100,8 +100,8 @@ jobs:
     needs: plan
     environment: ${{ matrix.environment }}
     concurrency:
-      group: workload-deployment-${{ matrix.environment }}
-      cancel-in-progress: false
+      group: workload-iac-deployment-${{ matrix.environment }}
+      cancel-in-progress: true
     strategy:
       fail-fast: true
       max-parallel: 1

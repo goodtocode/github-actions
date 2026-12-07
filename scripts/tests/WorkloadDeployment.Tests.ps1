@@ -274,12 +274,27 @@ Describe 'Deployment scripts' {
             $workflow | Should -Not -Match 'azureADOnlyAuthentication=false'
         }
 
-        It 'serializes resource and application mutations for each environment' {
+        It 'supersedes older runs without coupling IaC and app deployments' {
             foreach ($file in @('workload-digitalproduct-app.yml', 'workload-digitalproduct-iac.yml')) {
                 $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\$file" -Raw
-                $workflow | Should -Match 'group: workload-deployment-\$\{\{ matrix.environment \}\}'
-                $workflow | Should -Match 'cancel-in-progress: false'
+                $workflow | Should -Match '(?m)^concurrency:\s*\r?\n  group: \$\{\{ github.workflow \}\}-\$\{\{ github.ref \}\}\s*\r?\n  cancel-in-progress: true\s*$'
             }
+            $iac = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-iac.yml" -Raw
+            $app = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-app.yml" -Raw
+            $iac | Should -Match 'group: workload-iac-deployment-\$\{\{ matrix.environment \}\}\s*\r?\n\s*cancel-in-progress: true'
+            $app | Should -Match 'group: workload-app-deployment-\$\{\{ matrix.environment \}\}\s*\r?\n\s*cancel-in-progress: true'
+        }
+
+        It 'supersedes older platform deployment runs independently by workflow and ref' {
+            foreach ($file in @('platform-hub-iac.yml', 'platform-spoke-iac.yml', 'platform-shared-ai-iac.yml', 'platform-shared-edge-iac.yml', 'platform-shared-mgmt-iac.yml')) {
+                $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\$file" -Raw
+                $workflow | Should -Match '(?m)^concurrency:\s*\r?\n  group: \$\{\{ github.workflow \}\}-\$\{\{ github.ref \}\}\s*\r?\n  cancel-in-progress: true\s*$'
+            }
+        }
+
+        It 'supersedes older package publishing runs on the same ref' {
+            $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\package-nuget.yml" -Raw
+            $workflow | Should -Match '(?m)^concurrency:\s*\r?\n  group: \$\{\{ github.workflow \}\}-\$\{\{ github.ref \}\}\s*\r?\n  cancel-in-progress: true\s*$'
         }
 
         It 'keeps artifacts environment-neutral and remaining authentication configuration explicit' {

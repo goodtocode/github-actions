@@ -149,7 +149,7 @@ privilege and redeployment; `/health` is not SQL proof. The migration principal 
 member of the administrator group. The deployment owner selects the administrator group in
 its own workload tenant; customer installations do not implicitly authorize publisher access.
 
-Both deployment jobs use the same environment concurrency group to prevent overlapping resource/app mutations. This lock does not order workflows: explicitly run changed IaC before app CD, and bootstrap before the first migration. Rebootstrap replacement identities/new databases. Administrator preparation is deliberately not a CI secret or automatic privilege escalation.
+Newer runs cancel older runs of the same workflow. IaC and app deployment jobs use separate environment concurrency groups and may overlap; coordinate changes that require IaC to finish before app CD, and bootstrap before the first migration. Cancellation does not roll back changes or guarantee that an Azure operation has stopped; verify the target before retrying, particularly after an interrupted migration. Rebootstrap replacement identities/new databases. Administrator preparation is deliberately not a CI secret or automatic privilege escalation.
 
 `Get-WorkloadDeployment.ps1` requires a successful named deployment and reads explicit app/monitoring/SQL/identity outputs. `Invoke-AzureSqlMigration.ps1` uses the already logged-in Azure CLI identity or an explicit SQL migration credential with SqlServer module 22+. SQL-auth provisioning uses the administrator only to ensure a contained migration user with DML/DDL and a separate runtime user with DML. Runtime passwords are generated cryptographically, stored in the API's `DefaultConnection` App Service connection string, and reused on later deployments. No `SQL_RUNTIME_*` secrets, Key Vault, interactive prompts, or manual SQL user creation are required for this path. Conflicting users, elevated permissions, or unrelated existing connection strings fail closed rather than being silently adopted. Entra app CD uses the explicitly selected API UAMI. Both paths require encrypted, certificate-validated connections.
 
@@ -246,6 +246,7 @@ Scripts are organized by function:
 - Use `PRODUCT-nuget.yml`.
 - Add your NuGet API key as a secret (`NUGET_API_KEY`).
 - The workflow will build, test, pack, and publish your package to NuGet.org.
+- Newer runs cancel older runs on the same ref. A canceled publication may be partial or skipped; check NuGet.org and rerun publication for any missing packages.
 
 # Github Actions for Azure IaC and CI/CD
 

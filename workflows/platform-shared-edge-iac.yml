@@ -3,7 +3,7 @@ name: 'Platform Edge IaC'
 # Phase 2: optional Standard Front Door with custom-rule WAF. No hub, spoke or VNet; empty origins skip edge creation.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 on:
   pull_request:
