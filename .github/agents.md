@@ -29,6 +29,8 @@ Use this guide with `.github/copilot-instructions.md` when making changes in a M
 9. Validate build, behavior, and Definition of Done.
 
 ## Agent Constraints
+Apply the tooling and language rules in `.github/copilot-instructions.md`: never assume Node.js or Python is installed; prefer PowerShell for scripting and C# for enterprise code.
+
 AI agents must never:
 - Violate architecture boundaries.
 - Bypass coding standards.
