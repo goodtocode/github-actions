@@ -172,7 +172,7 @@ Each phase adds to the previous one. Pick the phase that fits and copy only its 
 | 3. Enterprise network foundation | same | Phase 2 plus `platform-hub-iac.yml`, `platform-spoke-iac.yml` | same |
 | 4. Zero trust private services | same | Phase 3 with the zero-trust templates | same |
 
-Environment pipelines run development first, then production behind the required reviewers of the `production` environment. Reuse one Azure identity per repository with `scripts/cd/New-Github-Azure-Federation.ps1`, adding an environment credential and subscription permissions for each environment.
+When both environments are selected, production waits for development to succeed before requesting approval from the `production` environment. A manual production-only run skips development. Reuse one Azure identity per repository with `scripts/cd/New-Github-Azure-Federation.ps1`, adding an environment credential and subscription permissions for each environment.
 
 ### Triggers
 Manual dispatch uses an **Environment to run** dropdown and a **Run CD pipeline** checkbox (unchecked by default). Choose one supported environment or `all`; single-environment platform and NuGet pipelines interpret `all` as their only deployment target. Package selection and clean-install controls remain separate. Production deployments and package publication retain their environment approval gates.

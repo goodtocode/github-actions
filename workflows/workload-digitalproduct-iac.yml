@@ -1,7 +1,6 @@
 name: 'Digital Product IaC'
 
-# One pipeline for every mode and phase. The mode picks the parameter file; the environment matrix
-# runs development first, then production behind the 'production' environment's required reviewers.
+# One pipeline for every mode and phase. Production follows successful development when both are selected.
 # Private-endpoint mode requires runner connectivity to its private services; shared/standalone do not require a VNet.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -94,20 +93,20 @@ jobs:
           echo "matrix={\"include\":[$list]}" >> "$GITHUB_OUTPUT"
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
 
-  # Single-environment users: remove the unused entry from the plan step above.
-  product:
+  development:
     name: "Product IaC (${{ matrix.environment }})"
     runs-on: ubuntu-latest
     needs: plan
+    if: ${{ contains(needs.plan.outputs.matrix, '"environment":"development"') }}
     environment: ${{ matrix.environment }}
-    concurrency:
+    concurrency: &deployment_concurrency
       group: workload-iac-deployment-${{ matrix.environment }}
       cancel-in-progress: true
     strategy:
-      fail-fast: true
-      max-parallel: 1
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    steps:
+      matrix:
+        include:
+          - { environment: development, short: dev, rgenv: dev }
+    steps: &deployment_steps
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -240,3 +239,16 @@ jobs:
             $migration = [pscredential]::new($env:SQL_MIGRATION_USER, (ConvertTo-SecureString $env:SQL_MIGRATION_PASSWORD -AsPlainText -Force))
             & ./.github/scripts/cd/Set-AzureSqlPasswordUsers.ps1 -ServerHost $targets.sqlServerHost -DatabaseName $targets.sqlDatabaseName -Administrator $administrator -Migration $migration -ApiAppName $targets.apiAppName -ResourceGroupName $env:PRODUCT_RG_NAME
           }
+
+  production:
+    name: "Product IaC (${{ matrix.environment }})"
+    runs-on: ubuntu-latest
+    needs: [plan, development]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(needs.plan.outputs.matrix, '"environment":"production"') && (needs.development.result == 'success' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production' && needs.development.result == 'skipped')) }}
+    environment: ${{ matrix.environment }}
+    concurrency: *deployment_concurrency
+    strategy:
+      matrix:
+        include:
+          - { environment: production, short: prod, rgenv: prod }
+    steps: *deployment_steps
