@@ -49,6 +49,11 @@ user-secrets and existing local migrations. Cloud Prepare ensures federation/env
 then exits so the operator can review/publish and run product IaC. Cloud Complete verifies the named
 deployment, adds hosted redirects, refreshes local telemetry and runs Entra SQL user provisioning
 as the authorized signed-in administrator. SQL-auth access is provisioned by the pipelines.
+Cloud setup selects and verifies the requested or saved subscription on every run, starts
+Azure sign-in if no subscriptions are available, and starts GitHub sign-in when needed. It
+selects an unspecified subscription only when exactly one matches the workload tenant;
+otherwise supply `-SubscriptionId`. This changes the Azure CLI subscription shared with
+other processes. Complete requires a successful Prepare for the same tenant and subscription.
 Existing client secrets are reused; missing or mismatched registration credentials are repaired
 additively and affected GitHub secrets updated. Unrelated existing GitHub secrets are preserved.
 Setup state is stored in a dedicated local user-secrets store through the IaC checkpoint and on
