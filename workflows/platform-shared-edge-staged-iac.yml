@@ -1,0 +1,153 @@
+name: 'Platform Staged Edge IaC'
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/platform-shared-edge-staged-iac.yml'
+      - '.azure/**/*.bicep'
+      - '.azure/**/*.bicepparam'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'DNS, edge or redirect rollout phase'
+        type: choice
+        options: [dns-prepare, prepare, route, redirect-prepare, redirect-route, publish]
+        required: true
+        default: prepare
+      runcd:
+        description: 'Deploy after what-if and prerequisite checks'
+        type: boolean
+        required: true
+        default: false
+
+concurrency:
+  group: platform-staged-edge
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  EDGE_PARAMETERS: '.azure/variables/platform-shared-edge-staged-plat.bicepparam'
+  EDGE_TEMPLATE: '.azure/templates/platform-shared-edge-staged.bicep'
+  DNS_PARAMETERS: '.azure/variables/platform-shared-dns-plat.bicepparam'
+  DNS_TEMPLATE: '.azure/templates/platform-shared-dns.bicep'
+  REDIRECT_TEMPLATE: '.azure/templates/platform-shared-edge-redirects.bicep'
+  PUBLISH_TEMPLATE: '.azure/templates/platform-shared-edge-publish.bicep'
+  OPERATION: ${{ inputs.phase || 'prepare' }}
+  RUN_CD: ${{ github.event_name == 'workflow_dispatch' && inputs.runcd && 'true' || 'false' }}
+
+jobs:
+  edge:
+    runs-on: ubuntu-latest
+    environment: platform
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview and optionally deploy staged edge
+        uses: Azure/cli@v3
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP_NAME }}
+        with:
+          inlineScript: |
+            set -euo pipefail
+            [ -n "$RESOURCE_GROUP" ] || { echo "Set AZURE_RESOURCE_GROUP_NAME in the platform environment." >&2; exit 1; }
+            if [ "$OPERATION" = dns-prepare ]; then
+              az deployment group what-if --resource-group "$RESOURCE_GROUP" --template-file "$DNS_TEMPLATE" --parameters "$DNS_PARAMETERS" --result-format ResourceIdOnly
+              if [ "$RUN_CD" = true ]; then
+                az deployment group create --resource-group "$RESOURCE_GROUP" --template-file "$DNS_TEMPLATE" --parameters "$DNS_PARAMETERS" --query properties.provisioningState -o tsv
+              fi
+              exit 0
+            fi
+
+            export EDGE_PHASE=prepare
+            [ "$OPERATION" != route ] || export EDGE_PHASE=route
+            compiled="$(az bicep build-params --stdout --file "$EDGE_PARAMETERS")"
+            parameters="$(printf '%s' "$compiled" | jq -c '.parametersJson | fromjson | .parameters')"
+            profile="$(printf '%s' "$parameters" | jq -r '.afdName.value')"
+            endpoint_name="$(printf '%s' "$parameters" | jq -r '.endpointName.value')"
+            origins="$(printf '%s' "$parameters" | jq -c '.origins.value | map({zoneName, label})')"
+            redirects="$(printf '%s' "$parameters" | jq -c '.redirects.value')"
+            records="$(printf '%s' "$parameters" | jq -c '[.origins.value[], .redirects.value[]] | map({zoneName, label})')"
+            printf '%s' "$parameters" | jq -e '
+              [.origins.value[].name] as $names |
+              ([.origins.value[], .redirects.value[]] | map(.label + "." + .zoneName)) as $hosts |
+              ($names | length == (unique | length)) and
+              ($hosts | length == (unique | length)) and
+              all($hosts[]; startswith("@.") | not) and
+              all(.redirects.value[]; .originName as $name | $names | index($name) != null)
+            ' >/dev/null || { echo "Duplicate names or hosts, an apex label, or an unknown redirect origin." >&2; exit 1; }
+            if [ "$OPERATION" != prepare ]; then
+              [ "$(printf '%s' "$origins" | jq 'length')" -gt 0 ] || { echo "Configure workload origins first." >&2; exit 1; }
+            fi
+
+            deployment_args=(--resource-group "$RESOURCE_GROUP")
+            case "$OPERATION" in
+              prepare|route)
+                deployment_args+=(--template-file "$EDGE_TEMPLATE" --parameters "$EDGE_PARAMETERS")
+                ;;
+              redirect-prepare|redirect-route)
+                [ "$(printf '%s' "$redirects" | jq 'length')" -gt 0 ] || { echo "Configure redirects first." >&2; exit 1; }
+                policy="$(az afd security-policy show --resource-group "$RESOURCE_GROUP" --profile-name "$profile" --security-policy-name "$profile-waf" -o json)"
+                waf_id="$(printf '%s' "$policy" | jq -r '.parameters.wafPolicy.id')"
+                [ -n "$waf_id" ] && [ "$waf_id" != null ] || { echo "Existing WAF policy not found." >&2; exit 1; }
+                redirect_phase="${OPERATION#redirect-}"
+                deployment_args+=(--template-file "$REDIRECT_TEMPLATE" --parameters "origins=$origins" "redirects=$redirects" "profileName=$profile" "endpointName=$endpoint_name" "wafPolicyId=$waf_id" "phase=$redirect_phase")
+                ;;
+              publish)
+                deployment_args+=(--template-file "$PUBLISH_TEMPLATE" --parameters "records=$records" "profileName=$profile" "endpointName=$endpoint_name")
+                ;;
+              *) echo "Unsupported rollout phase." >&2; exit 1 ;;
+            esac
+
+            az deployment group what-if "${deployment_args[@]}" --result-format ResourceIdOnly
+            [ "$RUN_CD" = true ] || exit 0
+
+            if [ "$OPERATION" = route ] || [ "$OPERATION" = redirect-route ] || [ "$OPERATION" = publish ]; then
+              domains="$(printf '%s' "$records" | jq -r '.[] | (.label + "-" + .zoneName | gsub("\\."; "-"))')"
+              allowed_ids=''
+              for domain in $domains; do
+                if ! state="$(az afd custom-domain show --resource-group "$RESOURCE_GROUP" --profile-name "$profile" --custom-domain-name "$domain" --query domainValidationState -o tsv)"; then
+                  echo "Domain $domain is missing or inaccessible; run the appropriate prepare phase first." >&2; exit 1
+                fi
+                [ "$state" = Approved ] || { echo "Domain $domain is not approved ($state)." >&2; exit 1; }
+                domain_id="$(az afd custom-domain show --resource-group "$RESOURCE_GROUP" --profile-name "$profile" --custom-domain-name "$domain" --query id -o tsv | tr '[:upper:]' '[:lower:]')"
+                allowed_ids="${allowed_ids}${domain_id}"$'\n'
+              done
+            fi
+            if [ "$OPERATION" = redirect-route ]; then
+              printf '%s' "$policy" | jq -e '.parameters.associations | length == 1 and .[0].patternsToMatch == ["/*"]' >/dev/null || { echo "Review the existing WAF associations first." >&2; exit 1; }
+              current_ids="$(printf '%s' "$policy" | jq -r '.parameters.associations[].domains[].id | ascii_downcase' | sort -u)"
+              unexpected="$(comm -23 <(printf '%s\n' "$current_ids" | sort -u) <(printf '%s' "$allowed_ids" | sort -u))"
+              [ -z "$unexpected" ] || { echo "The existing WAF protects additional domains; include them before updating." >&2; exit 1; }
+            fi
+            if [ "$OPERATION" = publish ]; then
+              endpoint="$(az afd endpoint show --resource-group "$RESOURCE_GROUP" --profile-name "$profile" --endpoint-name "$endpoint_name" --query hostName -o tsv)"
+              [ -n "$endpoint" ] || { echo "Endpoint hostname not found." >&2; exit 1; }
+              policy="$(az afd security-policy show --resource-group "$RESOURCE_GROUP" --profile-name "$profile" --security-policy-name "$profile-waf" -o json)"
+              for domain in $domains; do
+                domain_json="$(az afd custom-domain show --resource-group "$RESOURCE_GROUP" --profile-name "$profile" --custom-domain-name "$domain" -o json)"
+                host="$(printf '%s' "$domain_json" | jq -r '.hostName')"
+                domain_id="$(printf '%s' "$domain_json" | jq -r '.id | ascii_downcase')"
+                printf '%s' "$policy" | jq -e --arg id "$domain_id" '[.parameters.associations[].domains[].id | ascii_downcase] | index($id) != null' >/dev/null || { echo "WAF does not protect $host." >&2; exit 1; }
+                target="$(printf '%s' "$redirects" | jq -r --arg host "$host" '.[] | select((.label + "." + .zoneName) == $host) | .destinationHost')"
+                if [ -n "$target" ]; then
+                  path='/edge-redirect-test?probe=1'
+                  expected="301 https://$target$path"
+                else
+                  path="$(printf '%s' "$parameters" | jq -r --arg host "$host" '.origins.value[] | select((.label + "." + .zoneName) == $host) | .healthProbePath // "/"')"
+                  expected='200 '
+                fi
+                response="$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' --max-time 30 --tlsv1.3 --tls-max 1.3 --connect-to "$host:443:$endpoint:443" "https://$host$path")"
+                [ "$response" = "$expected" ] || { echo "Pre-publication check failed for $host ($response)." >&2; exit 1; }
+              done
+            fi
+            az deployment group create "${deployment_args[@]}" --query properties.provisioningState -o tsv

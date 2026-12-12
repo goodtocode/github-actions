@@ -2,7 +2,7 @@ name: 'Platform Hub IaC'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 on:
   pull_request:
@@ -23,10 +23,15 @@ on:
     inputs:
       environment:
         description: "Environment to run"
+        type: choice
+        options:
+          - platform
+          - all
         required: true
         default: "platform"
       runcd:
         description: "Run CD pipeline"
+        type: boolean
         required: true
         default: "false"
 
@@ -104,7 +109,7 @@ jobs:
     needs: ci
     if: |
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        (github.event_name == 'workflow_dispatch' && (github.event.inputs.runcd == 'true' || github.event.inputs.runcd == true) && github.event.inputs.environment == 'platform')
+        (github.event_name == 'workflow_dispatch' && inputs.runcd && (inputs.environment == 'platform' || inputs.environment == 'all'))
     environment: platform
     steps:
       - name: Checkout

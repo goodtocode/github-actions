@@ -3,7 +3,7 @@ name: 'Platform Edge IaC'
 # Phase 2: optional Standard Front Door with custom-rule WAF. No hub, spoke or VNet; empty origins skip edge creation.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 on:
   pull_request:
@@ -22,8 +22,17 @@ on:
       - .azure/**/*.bicepparam
   workflow_dispatch:
     inputs:
+      environment:
+        description: "Environment to run"
+        type: choice
+        options:
+          - platform
+          - all
+        required: true
+        default: "platform"
       runcd:
         description: "Run CD pipeline"
+        type: boolean
         required: true
         default: "false"
 
@@ -79,7 +88,7 @@ jobs:
       - name: Deploy ${{ env.EDGE_RG_NAME }}
         if: |
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'workflow_dispatch' && github.event.inputs.runcd == 'true')
+          (github.event_name == 'workflow_dispatch' && inputs.runcd && (inputs.environment == 'platform' || inputs.environment == 'all'))
         uses: Azure/cli@v3
         with:
           inlineScript: |

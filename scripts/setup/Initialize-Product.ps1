@@ -79,10 +79,8 @@ Save-SetupValue 'SqlAuthentication' $SqlAuthentication
 $apiValues = Get-DotnetUserSecrets -ProjectPath $apiProject
 function Read-Setting([string]$Name, [string]$Value, [string]$Default = '') {
     if (-not $Value) { $Value = [string]$setupState[$Name] }
-    if (-not $Value) {
-        $Value = Read-Host "$Name$(if ($Default) { " [$Default]" })"
-        if (-not $Value) { $Value = $Default }
-    }
+    if (-not $Value -and $Default) { $Value = $Default }
+    if (-not $Value) { $Value = Read-Host $Name }
     if (-not $Value) { throw "$Name is required." }
     Save-SetupValue $Name $Value
     return $Value
@@ -232,6 +230,69 @@ if ($e2eProject) {
     $registrationArguments.E2EProjectPath = $e2eProject
 }
 
+if ($Mode -ne 'Local') {
+    if ($Stage -eq 'Complete' -and $setupState['HostedPrepared'] -ne 'true') { throw 'Cloud Prepare must succeed before Complete.' }
+    if (-not $WorkloadTenantId) { $WorkloadTenantId = [string]$setupState['WorkloadTenantId'] }
+    $accountsJson = az account list --output json
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to list Azure subscriptions.' }
+    $accounts = @($accountsJson | ConvertFrom-Json)
+    if ($accounts.Count -eq 0) {
+        if ($WorkloadTenantId) { az login --tenant $WorkloadTenantId --output none }
+        else { az login --output none }
+        if ($LASTEXITCODE -ne 0) { throw 'Azure CLI sign-in failed.' }
+        $accountsJson = az account list --output json
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to list Azure subscriptions after sign-in.' }
+        $accounts = @($accountsJson | ConvertFrom-Json)
+    }
+    if (-not $SubscriptionId) { $SubscriptionId = [string]$setupState['SubscriptionId'] }
+    if (-not $SubscriptionId) {
+        $candidates = @($accounts | Where-Object { -not $WorkloadTenantId -or [string]$_.tenantId -eq $WorkloadTenantId })
+        if ($candidates.Count -eq 1) { $SubscriptionId = [string]$candidates[0].id }
+        else { $SubscriptionId = Read-Host 'SubscriptionId' }
+    }
+    $parsedSubscription = [guid]::Empty
+    if (-not [guid]::TryParse($SubscriptionId, [ref]$parsedSubscription) -or $parsedSubscription -eq [guid]::Empty) { throw 'SubscriptionId must be a nonempty GUID.' }
+    $subscriptionMatches = @($accounts | Where-Object { [string]$_.id -eq $SubscriptionId })
+    if ($subscriptionMatches.Count -ne 1) { throw 'The requested Azure subscription is not uniquely available to the signed-in account.' }
+    $targetAccount = $subscriptionMatches[0]
+    if (-not $WorkloadTenantId) { $WorkloadTenantId = [string]$targetAccount.tenantId }
+    $parsedWorkloadTenant = [guid]::Empty
+    if (-not [guid]::TryParse($WorkloadTenantId, [ref]$parsedWorkloadTenant) -or $parsedWorkloadTenant -eq [guid]::Empty) { throw 'WorkloadTenantId must be a nonempty GUID.' }
+    if ([string]$targetAccount.tenantId -ne $WorkloadTenantId) { throw 'The requested Azure subscription does not belong to the workload tenant.' }
+    if ($Stage -eq 'Complete' -and ($setupState['SubscriptionId'] -ne $SubscriptionId -or $setupState['WorkloadTenantId'] -ne $WorkloadTenantId)) {
+        throw 'The workload subscription or tenant differs from Prepare; rerun Prepare.'
+    }
+    Save-SetupValue 'SubscriptionId' $SubscriptionId
+    Save-SetupValue 'WorkloadTenantId' $WorkloadTenantId
+    az account set --subscription $SubscriptionId
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to select the requested Azure subscription.' }
+    $accountJson = az account show --output json
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to verify the selected Azure subscription.' }
+    $account = $accountJson | ConvertFrom-Json
+    if ([string]$account.id -ne $SubscriptionId -or [string]$account.tenantId -ne $WorkloadTenantId) { throw 'The selected Azure account differs from the requested workload tenant and subscription.' }
+    $GitHubOwner = Read-Setting 'GitHubOwner' $GitHubOwner
+    $GitHubRepository = Read-Setting 'GitHubRepository' $GitHubRepository $product
+    if (-not $GitHubPrincipalName) {
+        $GitHubPrincipalName = if ($setupState['GitHubPrincipalName']) { [string]$setupState['GitHubPrincipalName'] } else { "github-$product" }
+    }
+    Save-SetupValue 'GitHubPrincipalName' $GitHubPrincipalName
+    $ResourceGroupName = Read-Setting 'ResourceGroupName' $ResourceGroupName "$product-$short-wus2-$Instance-rg"
+    gh auth status --active 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'GitHub authentication could not be verified; starting sign-in.'
+        gh auth login --web
+        if ($LASTEXITCODE -ne 0) { throw 'GitHub authentication failed.' }
+    }
+    $repository = "$GitHubOwner/$GitHubRepository"
+    gh repo view $repository --json name | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        if (-not $CreateRepository) { throw 'Repository is missing or inaccessible. Create it, fix permissions, or explicitly use -CreateRepository.' }
+        gh repo create $repository --private
+        if ($LASTEXITCODE -ne 0) { throw 'GitHub repository creation failed.' }
+        Write-Host 'Repository created. Publish the reviewed source and workflows yourself; setup never commits or pushes.'
+    }
+}
+
 Push-Location $RepositoryRoot
 try {
     if ($Stage -eq 'Prepare') {
@@ -286,25 +347,6 @@ try {
         return
     }
 
-    $WorkloadTenantId = Read-Setting 'WorkloadTenantId' $WorkloadTenantId
-    $SubscriptionId = Read-Setting 'SubscriptionId' $SubscriptionId
-    $GitHubOwner = Read-Setting 'GitHubOwner' $GitHubOwner
-    $GitHubRepository = Read-Setting 'GitHubRepository' $GitHubRepository $product
-    if (-not $GitHubPrincipalName) {
-        $GitHubPrincipalName = if ($setupState['GitHubPrincipalName']) { [string]$setupState['GitHubPrincipalName'] } else { "github-$product" }
-    }
-    Save-SetupValue 'GitHubPrincipalName' $GitHubPrincipalName
-    $ResourceGroupName = Read-Setting 'ResourceGroupName' $ResourceGroupName "$product-$short-wus2-$Instance-rg"
-    gh auth status | Out-Null
-    if ($LASTEXITCODE -ne 0) { gh auth login; if ($LASTEXITCODE -ne 0) { throw 'GitHub authentication failed.' } }
-    $repository = "$GitHubOwner/$GitHubRepository"
-    gh repo view $repository --json name | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        if (-not $CreateRepository) { throw 'Repository is missing or inaccessible. Create it, fix permissions, or explicitly use -CreateRepository.' }
-        gh repo create $repository --private
-        if ($LASTEXITCODE -ne 0) { throw 'GitHub repository creation failed.' }
-        Write-Host 'Repository created. Publish the reviewed source and workflows yourself; setup never commits or pushes.'
-    }
     if ($Stage -eq 'Prepare') {
         & "$RepositoryRoot/.github/scripts/repo/Set-GithubDeploymentEnvironments.ps1" -Owner $GitHubOwner -Repo $GitHubRepository
         $federation = @(& "$RepositoryRoot/.github/scripts/cd/New-Github-Azure-Federation.ps1" -TenantId $WorkloadTenantId -SubscriptionId $SubscriptionId -PrincipalName $GitHubPrincipalName -Organization $GitHubOwner -Repository $GitHubRepository -Environment $Environment -PassThru) | Where-Object { $_ -and $_.PSObject.Properties['ClientId'] } | Select-Object -Last 1
@@ -353,15 +395,12 @@ try {
         if ($e2eProject) { Save-SetupValue 'E2ECredentialsChanged' 'false' }
         Save-SetupValue 'ApiRegistrationChanged' 'false'
         Save-SetupValue 'SignInConfigurationChanged' 'false'
+        Save-SetupValue 'HostedPrepared' 'true'
         Write-Host "Preparation complete. Review $product-iac.yml naming, parameter-file authentication and shared dependencies; run that workflow with environment=$Environment and runcd=true."
         Write-Host "After IaC succeeds, run: ./Initialize-Installation.ps1 -Mode Cloud -Stage Complete -Environment $Environment -Instance $Instance"
         return
     }
 
-    az login --tenant $WorkloadTenantId --output none
-    if ($LASTEXITCODE -ne 0) { throw 'Workload tenant authentication failed.' }
-    az account set --subscription $SubscriptionId
-    if ($LASTEXITCODE -ne 0) { throw 'Workload subscription selection failed.' }
     $targets = & "$RepositoryRoot/.github/scripts/cd/Get-WorkloadDeployment.ps1" -ResourceGroupName $ResourceGroupName -DeploymentName workload-digitalproduct
     if (-not $targets.apiEndpoint -or -not $targets.webEndpoint) { throw 'Successful API and Web IaC outputs are required before continuing.' }
     if ($targets.applicationInsightsResourceId) {

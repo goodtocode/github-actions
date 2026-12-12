@@ -7,6 +7,32 @@ BeforeAll {
     $script:testPassword = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 }
 
+Describe 'Single-environment manual deployment selection' {
+    It 'deploys the supported environment or all only when CD is enabled' {
+        foreach ($case in @(
+            @{ File = 'package-nuget.yml'; Environment = 'production' }
+            @{ File = 'platform-hub-iac.yml'; Environment = 'platform' }
+            @{ File = 'platform-shared-edge-iac.yml'; Environment = 'platform' }
+        )) {
+            $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\$($case.File)" -Raw
+            $match = [regex]::Match($workflow, '(?m)^\s*\(github.event_name == ''workflow_dispatch'' && inputs.runcd.*$')
+            if (-not $match.Success) { throw "Missing dispatch condition for $($case.File)." }
+            foreach ($environment in @($case.Environment, 'all', 'unrelated')) {
+                foreach ($runCd in @($true, $false)) {
+                    $expression = $match.Value.Trim().
+                        Replace('github.event_name', "'workflow_dispatch'").
+                        Replace('inputs.environment', "'$environment'").
+                        Replace('inputs.runcd', $(if ($runCd) { '$true' } else { '$false' })).
+                        Replace('==', '-eq').Replace('&&', '-and').Replace('||', '-or')
+                    if ($expression -notmatch "^(?:\s|[()]|-eq|-and|-or|'[a-zA-Z0-9/_.-]*'|\`$true|\`$false)+$") { throw "Unsupported condition: $expression" }
+                    $actual = [bool](& ([scriptblock]::Create("return ($expression)")))
+                    $actual | Should -Be ($runCd -and $environment -ne 'unrelated') -Because "$($case.File) $environment CD=$runCd"
+                }
+            }
+        }
+    }
+}
+
 Describe 'Workload deployment targets' {
     BeforeEach {
         $script:outputs = @{
@@ -274,12 +300,27 @@ Describe 'Deployment scripts' {
             $workflow | Should -Not -Match 'azureADOnlyAuthentication=false'
         }
 
-        It 'serializes resource and application mutations for each environment' {
+        It 'supersedes older runs without coupling IaC and app deployments' {
             foreach ($file in @('workload-digitalproduct-app.yml', 'workload-digitalproduct-iac.yml')) {
                 $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\$file" -Raw
-                $workflow | Should -Match 'group: workload-deployment-\$\{\{ matrix.environment \}\}'
-                $workflow | Should -Match 'cancel-in-progress: false'
+                $workflow | Should -Match '(?m)^concurrency:\s*\r?\n  group: \$\{\{ github.workflow \}\}-\$\{\{ github.ref \}\}\s*\r?\n  cancel-in-progress: true\s*$'
             }
+            $iac = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-iac.yml" -Raw
+            $app = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\workload-digitalproduct-app.yml" -Raw
+            $iac | Should -Match 'group: workload-iac-deployment-\$\{\{ matrix.environment \}\}\s*\r?\n\s*cancel-in-progress: true'
+            $app | Should -Match 'group: workload-app-deployment-\$\{\{ matrix.environment \}\}\s*\r?\n\s*cancel-in-progress: true'
+        }
+
+        It 'supersedes older platform deployment runs independently by workflow and ref' {
+            foreach ($file in @('platform-hub-iac.yml', 'platform-spoke-iac.yml', 'platform-shared-ai-iac.yml', 'platform-shared-edge-iac.yml', 'platform-shared-mgmt-iac.yml')) {
+                $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\$file" -Raw
+                $workflow | Should -Match '(?m)^concurrency:\s*\r?\n  group: \$\{\{ github.workflow \}\}-\$\{\{ github.ref \}\}\s*\r?\n  cancel-in-progress: true\s*$'
+            }
+        }
+
+        It 'supersedes older package publishing runs on the same ref' {
+            $workflow = Get-Content -LiteralPath "$PSScriptRoot\..\..\workflows\package-nuget.yml" -Raw
+            $workflow | Should -Match '(?m)^concurrency:\s*\r?\n  group: \$\{\{ github.workflow \}\}-\$\{\{ github.ref \}\}\s*\r?\n  cancel-in-progress: true\s*$'
         }
 
         It 'keeps artifacts environment-neutral and remaining authentication configuration explicit' {
