@@ -24,12 +24,60 @@ Workflows are named after the `.azure` templates they deploy: `{platform|workloa
 | `workload-digitalproduct-iac.yml` | Deploy a digital product (any mode: standalone, shared, network, zerotrust), development then production |
 | `workload-digitalproduct-app.yml` | Build, test and deploy web, API and SQL migrations using Entra or SQL credentials; components switched by `HAS_WEB`, `HAS_API`, `HAS_SQL`, `HAS_E2E`; exact deployment outputs select app/monitoring/database targets |
 | `platform-shared-edge-iac.yml` | Phase 2 platform edge (Front Door) in the platform subscription |
+| `platform-shared-edge-staged-iac.yml` | Staged shared Front Door, redirects, WAF and DNS publication |
 | `platform-shared-mgmt-iac.yml` | Phase 2 shared management, development then production |
 | `platform-shared-ai-iac.yml` | Azure AI (Foundry or Ollama) in the product's resource group; `AI_VARIANT` picks the template |
 | `platform-hub-iac.yml`, `platform-spoke-iac.yml` | Phase 3 and 4 hub and spoke network |
 | `package-nuget.yml` | Build, test, and publish NuGet packages |
 
 Consumer repos rename `workload-digitalproduct-*` to the product name, for example `example-iac.yml` and `example-app.yml`.
+
+### Staged shared Front Door
+
+Copy the staged workflow and the `azure-arm` Bicep modules, templates and matching
+parameter files to the paths configured in the workflow. Set the platform environment's
+`AZURE_RESOURCE_GROUP_NAME` variable and OIDC secrets; the resource group, Azure DNS
+zones and existing origins must be accessible to that identity. Configure owned domains
+and origins in `platform-shared-edge-staged-plat.bicepparam`; it defaults to no origins.
+Use manual dispatch with `runcd=false` for what-if or `true` to deploy. Deployments
+require an explicit manual dispatch even on the default branch.
+
+Run `dns-prepare`, migrate and verify DNS separately, then run `prepare`; wait for
+domain approval before `route`. To add redirects later without redeploying existing
+origins and certificates, run `redirect-prepare`, wait for approval, then
+`redirect-route`. This reconciles the shared WAF association list and rejects
+unexpected existing protected domains. After routes propagate, `publish` verifies
+domain approvals, WAF association, HTTPS health and redirect target/path/query before
+deploying only CNAMEs. Review the what-if and test authentication separately. Direct
+origins remain accessible until each workload implements its own restrictions.
+
+For a Standard Static Web App, add the following step **before** its existing site
+upload action, after copying `scripts/` to `.github/scripts/`. Set the environment
+variables explicitly: keep `FRONT_DOOR_ENFORCEMENT=disabled` until the public route
+is verified; then set it to `enabled` and redeploy. The ID is the profile's Front Door
+ID, not its Azure resource ID. A disabled deployment uses the checked-in site
+configuration; an enabled deployment rejects direct-origin traffic. Verify every
+required hostname before enabling it.
+
+```yaml
+- name: Configure Static Web App Front Door access
+  shell: pwsh
+  env:
+    FRONT_DOOR_ENFORCEMENT: ${{ vars.FRONT_DOOR_ENFORCEMENT }}
+    FRONT_DOOR_ID: ${{ vars.FRONT_DOOR_ID }}
+    PUBLIC_WEB_HOSTNAME: ${{ vars.PUBLIC_WEB_HOSTNAME }}
+  run: >-
+    ./.github/scripts/cd/Set-StaticWebAppFrontDoor.ps1
+    -ConfigurationPath ./src/staticwebapp.config.json
+    -Enforcement $env:FRONT_DOOR_ENFORCEMENT
+    -FrontDoorId $env:FRONT_DOOR_ID
+    -PublicHostName $env:PUBLIC_WEB_HOSTNAME
+```
+
+Separately migrate application, setup and test callers to the public API routes, test
+interactive authentication, and implement App Service `AzureFrontDoor.Backend` plus
+`X-Azure-FDID` restrictions while keeping SCM access independently managed. The staged
+workflow does not implement these workload controls or apex DNS/certificate renewal.
 
 ### Root Setup
 
