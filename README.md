@@ -114,11 +114,22 @@ configure authentication explicitly for each setup process that needs it.
 Its Cloud path remains the confidential-client path; it does not yet orchestrate hosted
 managed-identity onboarding. Do not treat Cloud Complete as managed-identity setup.
 Cloud Prepare and `scripts/repo/New-GithubRepoBootstrap.ps1` ensure development and production
-exist. If production has no required reviewer, the authenticated GitHub user is added; existing
-reviewers and other supported protections are preserved. Private repositories require GitHub
-Enterprise for required reviewers. Repository administrators can bypass approval if the
-environment permits it; configure that setting in GitHub as needed. Setup fails if it cannot
-verify the plan or preserve existing protection. Setup performs no commits, pushes or destructive resets.
+exist. Production is reconciled with the configured required reviewers (default `goodtocode`) and
+an approved all-branches preview policy. Self-review is disabled only when explicitly requested;
+the default permits the initiating maintainer to approve. Existing wait timers and administrator
+bypass settings are preserved, while unsupported custom protection rules fail closed. Private
+repositories require GitHub Enterprise for required reviewers. Setup performs no commits, pushes,
+or destructive resets.
+
+Use the bootstrap parameters for a different approval model:
+
+```powershell
+.\scripts\repo\New-GithubRepoBootstrap.ps1 `
+  -Owner goodtocode `
+  -Repo my-repo `
+  -ProductionReviewers @('goodtocode', 'release-manager') `
+  -PreventProductionSelfReview $true
+```
 The setup-selected `SQL_SERVER_AUTHENTICATION` secret selects owned-server creation policy without
 allowing conversions, and the explicit administrator-group secret takes precedence over YAML.
 For Entra-only, Prepare validates that the specified group exists and is security-enabled in the

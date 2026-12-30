@@ -9,7 +9,9 @@ an eligible GitHub Enterprise plan for required reviewers to be enforced.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Owner,
-    [Parameter(Mandatory)][string]$Repo
+    [Parameter(Mandatory)][string]$Repo,
+    [string[]]$ProductionReviewers = @('goodtocode'),
+    [bool]$PreventProductionSelfReview = $false
 )
 
 Set-StrictMode -Version Latest
@@ -56,10 +58,12 @@ else {
     Write-Host "Development environment already exists for $repository."
 }
 
-$reviewerRule = @(if ($production) { $production.protection_rules | Where-Object { $_.type -eq 'required_reviewers' -and @($_.reviewers | Where-Object { $_ }).Count -gt 0 } })
-if ($reviewerRule.Count -gt 0) {
-    Write-Host "Production already has required reviewers for $repository; existing protection settings were not changed."
-    return
+$normalizedReviewers = @($ProductionReviewers |
+    ForEach-Object { $_.Trim().TrimStart('@') } |
+    Where-Object { $_ } |
+    Select-Object -Unique)
+if ($normalizedReviewers.Count -eq 0) {
+    throw 'At least one production reviewer is required.'
 }
 
 if ($production) {
@@ -69,41 +73,65 @@ if ($production) {
     }
 }
 
-$userJson = gh api user 2>&1
-if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the authenticated GitHub reviewer.' }
-$user = $userJson | ConvertFrom-Json
-if (-not $user.PSObject.Properties['id'] -or -not $user.PSObject.Properties['login'] -or -not $user.id -or -not $user.login) {
-    throw 'GitHub did not return an authenticated reviewer ID and login.'
+$reviewers = @(
+    foreach ($reviewerLogin in $normalizedReviewers) {
+        $reviewerJson = gh api "users/$reviewerLogin" 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Cannot resolve production reviewer '$reviewerLogin'." }
+        $reviewer = $reviewerJson | ConvertFrom-Json
+        if (-not $reviewer.PSObject.Properties['id'] -or -not $reviewer.id) {
+            throw "GitHub did not return an ID for production reviewer '$reviewerLogin'."
+        }
+        @{ type = 'User'; id = $reviewer.id }
+    }
+)
+
+$deploymentBranchPolicy = @{
+    protected_branches = $false
+    custom_branch_policies = $true
 }
 
 $body = @{
-    reviewers = @(@{ type = 'User'; id = $user.id })
-    prevent_self_review = $false
+    reviewers = $reviewers
+    prevent_self_review = $PreventProductionSelfReview
+    deployment_branch_policy = $deploymentBranchPolicy
 }
 if ($production) {
     $timer = $production.protection_rules | Where-Object { $_.type -eq 'wait_timer' } | Select-Object -First 1
     if ($timer) { $body.wait_timer = $timer.wait_timer }
-    if ($production.deployment_branch_policy) { $body.deployment_branch_policy = $production.deployment_branch_policy }
 }
 $resultJson = ($body | ConvertTo-Json -Depth 10 -Compress) | gh api --method PUT "repos/$repository/environments/production" --input - 2>&1
 if ($LASTEXITCODE -ne 0) { throw "Cannot configure required production reviewers for $repository." }
 $result = $resultJson | ConvertFrom-Json
-$configured = @($result.protection_rules | Where-Object { $_.type -eq 'required_reviewers' -and @($_.reviewers | Where-Object { $_.type -eq 'User' -and $_.reviewer.id -eq $user.id }).Count -gt 0 })
-if ($configured.Count -eq 0) { throw "GitHub did not confirm the required production reviewer for $repository." }
+$resultReviewerIds = @($result.protection_rules |
+    Where-Object { $_.type -eq 'required_reviewers' } |
+    ForEach-Object { $_.reviewers } |
+    Where-Object { $_.type -eq 'User' } |
+    ForEach-Object { [int]$_.reviewer.id })
+$missingReviewers = @($reviewers.id | Where-Object { $_ -notin $resultReviewerIds })
+if ($missingReviewers.Count -gt 0) {
+    throw "GitHub did not confirm all required production reviewers for $repository."
+}
+if ($result.deployment_branch_policy.custom_branch_policies -ne $true) {
+    throw "GitHub did not enable custom production deployment branch policies for $repository."
+}
 if ($production) {
     $resultTimer = $result.protection_rules | Where-Object { $_.type -eq 'wait_timer' } | Select-Object -First 1
     if ($timer -and (-not $resultTimer -or $resultTimer.wait_timer -ne $timer.wait_timer)) {
         throw 'GitHub did not preserve the production wait timer; review environment settings.'
-    }
-    $previousPolicy = $production.deployment_branch_policy
-    $resultPolicy = $result.deployment_branch_policy
-    if (($null -eq $previousPolicy) -ne ($null -eq $resultPolicy) -or
-        ($previousPolicy -and ($previousPolicy.protected_branches -ne $resultPolicy.protected_branches -or $previousPolicy.custom_branch_policies -ne $resultPolicy.custom_branch_policies))) {
-        throw 'GitHub did not preserve the production deployment branch policy; review environment settings.'
     }
     if ($production.PSObject.Properties['can_admins_bypass'] -and
         (-not $result.PSObject.Properties['can_admins_bypass'] -or $result.can_admins_bypass -ne $production.can_admins_bypass)) {
         throw 'GitHub did not preserve the production administrator bypass setting; review environment settings.'
     }
 }
-Write-Host "Production requires approval from $($user.login) for $repository. GitHub administrators may bypass protection if that environment permits it."
+
+$existingPoliciesJson = gh api "repos/$repository/environments/production/deployment-branch-policies" 2>&1
+if ($LASTEXITCODE -ne 0) { throw "Cannot list production deployment branch policies for $repository." }
+$existingPolicies = (($existingPoliciesJson | ConvertFrom-Json).branch_policies | ForEach-Object { $_.name })
+if ($existingPolicies -notcontains '*') {
+    $policyJson = (@{ name = '*' } | ConvertTo-Json -Compress) |
+        gh api --method POST "repos/$repository/environments/production/deployment-branch-policies" --input - 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Cannot allow approved feature-branch previews for $repository." }
+}
+
+Write-Host "Production requires approval from $($normalizedReviewers -join ', ') for $repository. Approved preview deployments are permitted from all branches. GitHub administrators may bypass protection if that environment permits it."
