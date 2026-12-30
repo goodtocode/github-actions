@@ -17,7 +17,9 @@ param(
   [Parameter(Mandatory = $true)][string]$Owner,
   [Parameter(Mandatory = $true)][string]$Repo,
   [ValidateSet('public', 'private')][string]$Visibility = 'private',
-  [switch]$Oss # if set, will use MIT license and public visibility
+  [switch]$Oss, # if set, will use MIT license and public visibility
+  [string[]]$ProductionReviewers = @('goodtocode'),
+  [bool]$PreventProductionSelfReview = $false
 )
 
 # ---- 0) Create repository with README, .gitignore, license (if OSS)
@@ -215,6 +217,10 @@ if ($repoExists) {
 
 # ---- 6) Create development and ensure production has a required reviewer.
 if (-not $repoExists) { throw "Repository $Owner/$Repo is missing or inaccessible." }
-& "$PSScriptRoot/Set-GithubDeploymentEnvironments.ps1" -Owner $Owner -Repo $Repo
+& "$PSScriptRoot/Set-GithubDeploymentEnvironments.ps1" `
+  -Owner $Owner `
+  -Repo $Repo `
+  -ProductionReviewers $ProductionReviewers `
+  -PreventProductionSelfReview $PreventProductionSelfReview
 
 Write-Host "✅ Bootstrap completed for $Owner/$Repo"
